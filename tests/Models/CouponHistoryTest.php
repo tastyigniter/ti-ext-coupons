@@ -145,3 +145,26 @@ it('configures coupon history model correctly', function(): void {
             'coupon' => Coupon::class,
         ]);
 });
+
+it('does not change the coupon total code when creating coupon history', function(): void {
+    $order = Order::factory()->create();
+    $coupon = Coupon::factory()->create(['code' => 'TESTCODE']);
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon [TESTCODE]', 'value' => 10.0];
+
+    $couponHistory = CouponHistory::createHistory($couponTotal, $order);
+
+    expect($couponHistory->coupon_id)->toBe($coupon->getKey())
+        ->and($couponTotal->code)->toBe('coupon');
+});
+
+it('creates coupon history using the given coupon code over the total title', function(): void {
+    $order = Order::factory()->create();
+    Coupon::factory()->create(['code' => 'OTHERCODE']);
+    $coupon = Coupon::factory()->create(['code' => 'TESTCODE']);
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon [OTHERCODE]', 'value' => 10.0];
+
+    $couponHistory = CouponHistory::createHistory($couponTotal, $order, 'TESTCODE');
+
+    expect($couponHistory->coupon_id)->toBe($coupon->getKey())
+        ->and($couponHistory->code)->toBe('TESTCODE');
+});

@@ -134,14 +134,17 @@ class CouponHistory extends Model
      * @param object $couponTotal
      * @param Order $order
      */
-    public static function createHistory($couponTotal, $order): ?self
+    public static function createHistory($couponTotal, $order, ?string $couponCode = null): ?self
     {
-        if ($couponTotal->code === 'coupon' && str_contains((string)$couponTotal->title, '[')) {
-            $couponTotal->code = str_after(str_before($couponTotal->title, ']'), '[');
+        if ((string)$couponCode === '') {
+            $couponCode = $couponTotal->code;
+            if ($couponCode === 'coupon' && str_contains((string)$couponTotal->title, '[')) {
+                $couponCode = str_after(str_before($couponTotal->title, ']'), '[');
+            }
         }
 
         /** @var null|Coupon $coupon */
-        $coupon = Coupon::firstWhere('code', $couponTotal->code);
+        $coupon = Coupon::firstWhere('code', $couponCode);
         if (is_null($coupon)) {
             return null;
         }

@@ -31,12 +31,6 @@ parameters:
 			path: src/Models/Actions/RedeemsCoupon.php
 
 		-
-			message: '#^Call to an undefined method Igniter\\Flame\\Database\\Model\:\:getOrderTotals\(\)\.$#'
-			identifier: method.notFound
-			count: 1
-			path: src/Models/Actions/RedeemsCoupon.php
-
-		-
 			message: '#^Access to an undefined property Igniter\\Coupons\\Models\\Coupon\:\:\$customer_groups\.$#'
 			identifier: property.notFound
 			count: 2
