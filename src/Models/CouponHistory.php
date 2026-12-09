@@ -7,10 +7,13 @@ namespace Igniter\Coupons\Models;
 use Igniter\Cart\Models\Order;
 use Igniter\Flame\Database\Factories\HasFactory;
 use Igniter\Flame\Database\Model;
+use Igniter\Flame\Exception\ApplicationException;
 use Igniter\System\Models\Concerns\Switchable;
 use Igniter\User\Models\Concerns\HasCustomer;
 use Igniter\User\Models\Customer;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Coupons History Model Class
@@ -45,6 +48,8 @@ class CouponHistory extends Model
      * @var string The database table primary key
      */
     protected $primaryKey = 'coupon_history_id';
+
+    public const int RESERVATION_MINUTES = 5;
 
     public $timestamps = true;
 
@@ -82,25 +87,82 @@ class CouponHistory extends Model
 
     public static function redeem($orderId): bool
     {
-        /** @var null|CouponHistory $couponHistory */
-        $couponHistory = static::query()->orderBy('created_at', 'desc')->firstWhere('order_id', $orderId);
-        if (is_null($couponHistory)) {
-            return false;
+        return DB::transaction(function() use ($orderId): bool {
+            /** @var null|CouponHistory $couponHistory */
+            $couponHistory = static::query()->orderBy('created_at', 'desc')->firstWhere('order_id', $orderId);
+            if (is_null($couponHistory)) {
+                return false;
+            }
+
+            /** @var null|Coupon $coupon */
+            $coupon = Coupon::query()->whereKey($couponHistory->coupon_id)->lockForUpdate()->first();
+
+            static::query()
+                ->where('order_id', $orderId)
+                ->where('coupon_history_id', '<>', $couponHistory->coupon_history_id)
+                ->delete();
+
+            if (!$couponHistory->status
+                && $coupon instanceof Coupon
+                && static::hasReachedRedemptionLimit($coupon, $couponHistory->customer_id, $couponHistory->order_id)
+            ) {
+                Log::warning('Coupon redemption limit exceeded, coupon history left unredeemed.', [
+                    'coupon_id' => $coupon->getKey(),
+                    'coupon_history_id' => $couponHistory->getKey(),
+                    'order_id' => $couponHistory->order_id,
+                    'customer_id' => $couponHistory->customer_id,
+                ]);
+
+                $couponHistory->fireSystemEvent('igniter.coupon.redemptionLimitExceeded', [$coupon]);
+
+                return false;
+            }
+
+            $couponHistory->update([
+                'status' => 1,
+                'created_at' => now(),
+            ]);
+
+            $couponHistory->fireSystemEvent('admin.order.couponRedeemed');
+
+            return true;
+        }, 3);
+    }
+
+    /**
+     * Determine whether the coupon's global or per-customer redemption limit is reached,
+     * ignoring history rows that belong to the given order. When $countReserved is true,
+     * unredeemed rows created within the reservation window also count towards the limits.
+     */
+    public static function hasReachedRedemptionLimit(
+        Coupon $coupon,
+        ?int $customerId,
+        ?int $exceptOrderId,
+        bool $countReserved = false,
+    ): bool {
+        $query = function() use ($coupon, $exceptOrderId, $countReserved) {
+            return static::query()
+                ->where('coupon_id', $coupon->getKey())
+                ->when($exceptOrderId, fn($query) => $query->where(function($query) use ($exceptOrderId): void {
+                    $query->whereNull('order_id')->orWhere('order_id', '<>', $exceptOrderId);
+                }))
+                ->where(function($query) use ($countReserved): void {
+                    $query->where('status', '>=', 1);
+                    if ($countReserved) {
+                        $query->orWhere(function($query): void {
+                            $query->where(fn($query) => $query->whereNull('status')->orWhere('status', '<', 1))
+                                ->where('created_at', '>=', now()->subMinutes(static::RESERVATION_MINUTES));
+                        });
+                    }
+                });
+        };
+
+        if ($coupon->redemptions && $query()->count() >= $coupon->redemptions) {
+            return true;
         }
 
-        $couponHistory->update([
-            'status' => 1,
-            'created_at' => now(),
-        ]);
-
-        static::query()
-            ->where('order_id', $orderId)
-            ->where('coupon_history_id', '<>', $couponHistory->coupon_history_id)
-            ->delete();
-
-        $couponHistory->fireSystemEvent('admin.order.couponRedeemed');
-
-        return true;
+        return $customerId && $coupon->customer_redemptions
+            && $query()->where('customer_id', $customerId)->count() >= $coupon->customer_redemptions;
     }
 
     public function getCustomerNameAttribute($value): ?string
@@ -161,7 +223,18 @@ class CouponHistory extends Model
             return null;
         }
 
-        $model->save();
+        DB::transaction(function() use ($model, $coupon): void {
+            // Lock the coupon row and re-check the limits, counting orders still awaiting
+            // payment, so concurrent checkouts cannot reserve more than the limit allows.
+            $lockedCoupon = Coupon::query()->whereKey($coupon->getKey())->lockForUpdate()->first() ?? $coupon;
+
+            throw_if(
+                static::hasReachedRedemptionLimit($lockedCoupon, $model->customer_id, $model->order_id, countReserved: true),
+                new ApplicationException(lang('igniter.cart::default.alert_coupon_maximum_reached')),
+            );
+
+            $model->save();
+        }, 3);
 
         return $model;
     }

@@ -8,10 +8,13 @@ use Igniter\Cart\Models\Order;
 use Igniter\Coupons\Models\Coupon;
 use Igniter\Coupons\Models\CouponHistory;
 use Igniter\Flame\Database\Factories\HasFactory;
+use Igniter\Flame\Exception\ApplicationException;
 use Igniter\System\Models\Concerns\Switchable;
 use Igniter\User\Models\Concerns\HasCustomer;
 use Igniter\User\Models\Customer;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 
 it('redeem returns false when coupon history is not found', function(): void {
     expect(CouponHistory::redeem(123))->toBeFalse();
@@ -167,4 +170,152 @@ it('creates coupon history using the given coupon code over the total title', fu
 
     expect($couponHistory->coupon_id)->toBe($coupon->getKey())
         ->and($couponHistory->code)->toBe('TESTCODE');
+});
+
+function createPendingCouponHistory(Coupon $coupon, ?Customer $customer = null, array $attributes = []): CouponHistory
+{
+    $order = Order::factory()->create(['customer_id' => $customer?->getKey()]);
+
+    return CouponHistory::factory()->create(array_merge([
+        'order_id' => $order->getKey(),
+        'customer_id' => $customer?->getKey(),
+        'coupon_id' => $coupon->getKey(),
+        'code' => $coupon->code,
+        'status' => 0,
+    ], $attributes));
+}
+
+it('redeems only up to the coupon redemption limit when orders raced past the cart check', function(): void {
+    Event::fake(['igniter.coupon.redemptionLimitExceeded']);
+    Log::spy();
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    $histories = collect(range(1, 5))->map(fn(): CouponHistory => createPendingCouponHistory($coupon));
+
+    $results = $histories->map(fn(CouponHistory $history): bool => CouponHistory::redeem($history->order_id));
+
+    expect($results->all())->toBe([true, false, false, false, false])
+        ->and($coupon->countRedemptions())->toBe(1)
+        ->and($histories->last()->fresh()->status)->toBeFalse();
+    Event::assertDispatchedTimes('igniter.coupon.redemptionLimitExceeded', 4);
+    Log::shouldHaveReceived('warning')->times(4);
+});
+
+it('redeems only up to the per-customer redemption limit', function(): void {
+    Log::spy();
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 1]);
+    $customer = Customer::factory()->create();
+    $otherCustomer = Customer::factory()->create();
+    $first = createPendingCouponHistory($coupon, $customer);
+    $second = createPendingCouponHistory($coupon, $customer);
+    $other = createPendingCouponHistory($coupon, $otherCustomer);
+
+    expect(CouponHistory::redeem($first->order_id))->toBeTrue()
+        ->and(CouponHistory::redeem($second->order_id))->toBeFalse()
+        ->and(CouponHistory::redeem($other->order_id))->toBeTrue()
+        ->and($second->fresh()->status)->toBeFalse()
+        ->and($coupon->countCustomerRedemptions($customer->getKey()))->toBe(1);
+});
+
+it('does not count other unredeemed orders when redeeming after payment', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    createPendingCouponHistory($coupon);
+    $history = createPendingCouponHistory($coupon);
+
+    expect(CouponHistory::redeem($history->order_id))->toBeTrue()
+        ->and($history->fresh()->status)->toBeTrue();
+});
+
+it('keeps an already redeemed coupon history redeemed', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    $history = createPendingCouponHistory($coupon, null, ['status' => 1]);
+
+    expect(CouponHistory::redeem($history->order_id))->toBeTrue()
+        ->and($history->fresh()->status)->toBeTrue();
+});
+
+it('locks the coupon row when redeeming coupon history', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    $history = createPendingCouponHistory($coupon);
+
+    DB::enableQueryLog();
+    CouponHistory::redeem($history->order_id);
+    $queries = collect(DB::getQueryLog())->pluck('query');
+    DB::disableQueryLog();
+
+    expect($queries->contains(fn(string $query): bool => str_contains($query, 'igniter_coupons`')
+        && str_contains($query, 'for update')))->toBeTrue();
+});
+
+it('refuses to create coupon history when the redemption limit is already redeemed', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    createPendingCouponHistory($coupon, null, ['status' => 1]);
+    $order = Order::factory()->create();
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    expect(fn() => CouponHistory::createHistory($couponTotal, $order, $coupon->code))
+        ->toThrow(ApplicationException::class, lang('igniter.cart::default.alert_coupon_maximum_reached'))
+        ->and(CouponHistory::where('order_id', $order->getKey())->exists())->toBeFalse();
+});
+
+it('reserves the coupon for orders awaiting payment when creating coupon history', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    $orders = Order::factory()->count(3)->create();
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    $results = $orders->map(fn(Order $order): bool => rescue(
+        fn(): bool => CouponHistory::createHistory($couponTotal, $order, $coupon->code) instanceof CouponHistory,
+        false,
+        false,
+    ));
+
+    expect($results->all())->toBe([true, false, false])
+        ->and(CouponHistory::where('coupon_id', $coupon->getKey())->count())->toBe(1);
+});
+
+it('releases a coupon reservation after the reservation window', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    createPendingCouponHistory($coupon, null, [
+        'created_at' => now()->subMinutes(CouponHistory::RESERVATION_MINUTES + 1),
+    ]);
+    $order = Order::factory()->create();
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    expect(CouponHistory::createHistory($couponTotal, $order, $coupon->code))->toBeInstanceOf(CouponHistory::class);
+});
+
+it('does not count the same order reservation when the order is saved again', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    $history = createPendingCouponHistory($coupon);
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    expect(CouponHistory::createHistory($couponTotal, $history->order, $coupon->code))->toBeInstanceOf(CouponHistory::class);
+});
+
+it('reserves the per-customer redemption limit when creating coupon history', function(): void {
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 1]);
+    $customer = Customer::factory()->create();
+    createPendingCouponHistory($coupon, $customer);
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    $sameCustomerOrder = Order::factory()->create(['customer_id' => $customer->getKey()]);
+    $otherCustomerOrder = Order::factory()->create(['customer_id' => Customer::factory()->create()->getKey()]);
+
+    expect(fn() => CouponHistory::createHistory($couponTotal, $sameCustomerOrder, $coupon->code))
+        ->toThrow(ApplicationException::class)
+        ->and(CouponHistory::createHistory($couponTotal, $otherCustomerOrder, $coupon->code))
+        ->toBeInstanceOf(CouponHistory::class);
+});
+
+it('locks the coupon row when creating coupon history', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 1]);
+    $order = Order::factory()->create();
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    DB::enableQueryLog();
+    CouponHistory::createHistory($couponTotal, $order, $coupon->code);
+    $queries = collect(DB::getQueryLog())->pluck('query');
+    DB::disableQueryLog();
+
+    expect($queries->contains(fn(string $query): bool => str_contains($query, 'igniter_coupons`')
+        && str_contains($query, 'for update')))->toBeTrue();
 });
