@@ -140,22 +140,20 @@ class CouponHistory extends Model
         ?int $exceptOrderId,
         bool $countReserved = false,
     ): bool {
-        $query = function() use ($coupon, $exceptOrderId, $countReserved) {
-            return static::query()
-                ->where('coupon_id', $coupon->getKey())
-                ->when($exceptOrderId, fn($query) => $query->where(function($query) use ($exceptOrderId): void {
-                    $query->whereNull('order_id')->orWhere('order_id', '<>', $exceptOrderId);
-                }))
-                ->where(function($query) use ($countReserved): void {
-                    $query->where('status', '>=', 1);
-                    if ($countReserved) {
-                        $query->orWhere(function($query): void {
-                            $query->where(fn($query) => $query->whereNull('status')->orWhere('status', '<', 1))
-                                ->where('created_at', '>=', now()->subMinutes(static::RESERVATION_MINUTES));
-                        });
-                    }
-                });
-        };
+        $query = (fn() => static::query()
+            ->where('coupon_id', $coupon->getKey())
+            ->when($exceptOrderId, fn($query) => $query->where(function($query) use ($exceptOrderId): void {
+                $query->whereNull('order_id')->orWhere('order_id', '<>', $exceptOrderId);
+            }))
+            ->where(function($query) use ($countReserved): void {
+                $query->where('status', '>=', 1);
+                if ($countReserved) {
+                    $query->orWhere(function($query): void {
+                        $query->where(fn($query) => $query->whereNull('status')->orWhere('status', '<', 1))
+                            ->where('created_at', '>=', now()->subMinutes(static::RESERVATION_MINUTES));
+                    });
+                }
+            }));
 
         if ($coupon->redemptions && $query()->count() >= $coupon->redemptions) {
             return true;

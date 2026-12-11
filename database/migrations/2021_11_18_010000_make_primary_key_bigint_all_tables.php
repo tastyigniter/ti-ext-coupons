@@ -18,6 +18,4 @@ return new class extends Migration
             $table->unsignedBigInteger('coupon_history_id', true)->change();
         });
     }
-
-    public function down(): void {}
 };

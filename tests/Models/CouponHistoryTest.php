@@ -252,7 +252,7 @@ it('refuses to create coupon history when the redemption limit is already redeem
     $order = Order::factory()->create();
     $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
 
-    expect(fn() => CouponHistory::createHistory($couponTotal, $order, $coupon->code))
+    expect(fn(): ?\Igniter\Coupons\Models\CouponHistory => CouponHistory::createHistory($couponTotal, $order, $coupon->code))
         ->toThrow(ApplicationException::class, lang('igniter.cart::default.alert_coupon_maximum_reached'))
         ->and(CouponHistory::where('order_id', $order->getKey())->exists())->toBeFalse();
 });
@@ -300,7 +300,7 @@ it('reserves the per-customer redemption limit when creating coupon history', fu
     $sameCustomerOrder = Order::factory()->create(['customer_id' => $customer->getKey()]);
     $otherCustomerOrder = Order::factory()->create(['customer_id' => Customer::factory()->create()->getKey()]);
 
-    expect(fn() => CouponHistory::createHistory($couponTotal, $sameCustomerOrder, $coupon->code))
+    expect(fn(): ?\Igniter\Coupons\Models\CouponHistory => CouponHistory::createHistory($couponTotal, $sameCustomerOrder, $coupon->code))
         ->toThrow(ApplicationException::class)
         ->and(CouponHistory::createHistory($couponTotal, $otherCustomerOrder, $coupon->code))
         ->toBeInstanceOf(CouponHistory::class);
