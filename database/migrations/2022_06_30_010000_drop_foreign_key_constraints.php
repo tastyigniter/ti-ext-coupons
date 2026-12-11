@@ -35,6 +35,4 @@ return new class extends Migration
 
         Schema::enableForeignKeyConstraints();
     }
-
-    public function down(): void {}
 };

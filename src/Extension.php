@@ -69,7 +69,8 @@ class Extension extends BaseExtension
 
         Event::listen('igniter.checkout.afterSaveOrder', function($order): void {
             if ($couponTotal = $order->getOrderTotals()->firstWhere('code', 'coupon')) {
-                $order->logCouponHistory($couponTotal);
+                $couponCode = Cart::getCondition('coupon')?->getMetaData('code');
+                $order->logCouponHistory($couponTotal, is_string($couponCode) ? $couponCode : null);
             }
         });
 

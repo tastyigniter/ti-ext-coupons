@@ -15,9 +15,7 @@ class RedeemsCoupon extends ModelAction
      */
     public function redeemCoupon(): void
     {
-        if ($this->model->getOrderTotals()->keyBy('code')->get('coupon')) {
-            CouponHistory::redeem($this->model->order_id);
-        }
+        CouponHistory::redeem($this->model->order_id);
     }
 
     /**
@@ -25,7 +23,7 @@ class RedeemsCoupon extends ModelAction
      *
      * @param object $couponTotal
      */
-    public function logCouponHistory($couponTotal): null|false|CouponHistory
+    public function logCouponHistory($couponTotal, ?string $couponCode = null): null|false|CouponHistory
     {
         // Make sure order model exists
         if (!$this->model->exists) {
@@ -33,6 +31,6 @@ class RedeemsCoupon extends ModelAction
         }
 
         /** @var Order $this */
-        return CouponHistory::createHistory($couponTotal, $this->model);
+        return CouponHistory::createHistory($couponTotal, $this->model, $couponCode);
     }
 }

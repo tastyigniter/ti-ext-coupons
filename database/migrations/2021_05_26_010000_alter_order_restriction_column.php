@@ -18,8 +18,6 @@ return new class extends Migration
         $this->updateOrderRestrictionColumn();
     }
 
-    public function down(): void {}
-
     protected function updateOrderRestrictionColumn(): void
     {
         DB::table('igniter_coupons')->get()->each(function($model): void {

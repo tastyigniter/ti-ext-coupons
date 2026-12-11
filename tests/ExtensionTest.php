@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Igniter\Coupons\Tests;
 
 use Igniter\Cart\Cart;
+use Igniter\Cart\Facades\Cart as CartFacade;
 use Igniter\Cart\Models\Order;
 use Igniter\Coupons\CartConditions\Coupon;
 use Igniter\Coupons\Extension;
@@ -126,6 +127,71 @@ it('redeems coupon after payment processed', function(): void {
     event('admin.order.paymentProcessed', [$order]);
 
     expect($history->fresh()->status)->toBeTrue();
+});
+
+it('redeems coupon when history is logged and payment processed on the same order instance', function(): void {
+    Mail::fake();
+    Queue::fake();
+
+    $customer = Customer::factory()->create();
+    $coupon = CouponModel::factory()->create([
+        'code' => 'test-coupon',
+        'customer_redemptions' => 1,
+    ]);
+    $order = Order::factory()->create(['customer_id' => $customer->getKey()]);
+    $order->totals()->create([
+        'code' => 'coupon',
+        'title' => 'Coupon [test-coupon]',
+        'value' => -10,
+        'priority' => 200,
+    ]);
+
+    // Checkout saves the order then processes payment on the same instance,
+    // so both listeners read the same cached totals relation.
+    event('igniter.checkout.afterSaveOrder', [$order]);
+    event('admin.order.paymentProcessed', [$order]);
+
+    expect($order->getOrderTotals()->pluck('code')->all())->toContain('coupon')
+        ->and($order->coupon_history()->first()->status)->toBeTrue()
+        ->and($coupon->fresh()->customerHasMaxRedemption($customer))->toBeTrue();
+});
+
+it('keeps paypal discount breakdown after coupon history is logged', function(): void {
+    $fields = ['purchase_units' => [['amount' => ['currency_code' => 'USD', 'value' => '90.00']]]];
+    CouponModel::factory()->create(['code' => 'test-coupon']);
+    $order = Order::factory()->create();
+    $order->totals()->create([
+        'code' => 'coupon',
+        'title' => 'Coupon [test-coupon]',
+        'value' => 10,
+    ]);
+
+    event('igniter.checkout.afterSaveOrder', [$order]);
+    event('payregister.paypalexpress.extendFields', [new stdClass, &$fields, $order, []]);
+
+    expect($fields['purchase_units'][0]['amount']['breakdown']['discount']['value'])->toBe('10.00');
+});
+
+it('logs coupon history using the cart coupon condition code', function(): void {
+    $coupon = CouponModel::factory()->create(['code' => 'test-coupon']);
+    $condition = new Coupon([
+        'name' => 'coupon',
+        'label' => 'Gutschein',
+        'metaData' => ['code' => $coupon->code],
+    ]);
+    $condition->setMetaData('code', $coupon->code);
+    CartFacade::shouldReceive('getCondition')->with('coupon')->andReturn($condition);
+
+    $order = Order::factory()->create();
+    $order->totals()->create([
+        'code' => 'coupon',
+        'title' => 'Gutschein',
+        'value' => 10,
+    ]);
+
+    event('igniter.checkout.afterSaveOrder', [$order]);
+
+    expect($order->coupon_history()->first()->coupon_id)->toBe($coupon->getKey());
 });
 
 it('updates coupon history after customer created', function(): void {

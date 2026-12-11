@@ -16,6 +16,4 @@ return new class extends Migration
             $table->unsignedBigInteger('customer_id')->nullable()->change();
         });
     }
-
-    public function down(): void {}
 };
