@@ -35,6 +35,17 @@ it('redeems coupon history successfully', function(): void {
         ->and($couponHistory->fresh()->status)->toBeTrue();
 });
 
+it('keeps a coupon code longer than 15 characters', function(): void {
+    $code = str_repeat('LONGCOUPONCODE', 5);
+    $coupon = Coupon::factory()->create(['code' => $code]);
+    $couponHistory = CouponHistory::factory()->create([
+        'coupon_id' => $coupon->getKey(),
+        'code' => $coupon->code,
+    ]);
+
+    expect($couponHistory->fresh()->code)->toBe($code);
+});
+
 it('gets customer name attribute correctly', function(): void {
     $customer = Customer::factory()->create(['first_name' => 'Jane', 'last_name' => 'Doe']);
     $couponHistory = CouponHistory::factory()->create([
