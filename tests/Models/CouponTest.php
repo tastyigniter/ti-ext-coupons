@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Igniter\Cart\Tests\Models;
 
+use Igniter\Cart\CartContent;
 use Igniter\Cart\Models\Category;
 use Igniter\Cart\Models\Menu;
 use Igniter\Coupons\Models\Coupon;
 use Igniter\Coupons\Models\CouponHistory;
 use Igniter\Coupons\Models\Scopes\CouponScope;
+use Igniter\Flame\Exception\ApplicationException;
 use Igniter\Local\Models\Concerns\Locationable;
 use Igniter\Local\Models\Location;
 use Igniter\System\Models\Concerns\Switchable;
@@ -212,6 +214,44 @@ it('checks if customer has max redemption', function(): void {
     $coupon->history()->create(['status' => 1, 'customer_id' => $customer->getKey()]);
 
     expect($coupon->customerHasMaxRedemption($customer))->toBeTrue();
+});
+
+function validateCouponFor(Coupon $coupon, ?Customer $customer): void
+{
+    $content = new CartContent;
+    $coupon->validateCoupon('delivery', now(), $content, $customer, null);
+}
+
+it('refuses a guest a coupon limited per customer', function(): void {
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 1]);
+
+    expect($coupon->requiresCustomerForRedemption())->toBeTrue()
+        ->and(fn() => validateCouponFor($coupon, null))
+        ->toThrow(ApplicationException::class, lang('igniter.coupons::default.alert_coupon_customer_limit_login_required'));
+});
+
+it('lets a signed-in customer within the limit use a coupon limited per customer', function(): void {
+    $customer = Customer::factory()->create();
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 2]);
+    $coupon->history()->create(['status' => 1, 'customer_id' => $customer->getKey()]);
+
+    expect(fn() => validateCouponFor($coupon, $customer))->not->toThrow(ApplicationException::class);
+});
+
+it('refuses a signed-in customer who used up a coupon limited per customer', function(): void {
+    $customer = Customer::factory()->create();
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 1]);
+    $coupon->history()->create(['status' => 1, 'customer_id' => $customer->getKey()]);
+
+    expect(fn() => validateCouponFor($coupon, $customer))
+        ->toThrow(ApplicationException::class, lang('igniter.cart::default.alert_coupon_maximum_reached'));
+});
+
+it('lets a guest use a coupon without a per-customer limit', function(): void {
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 0, 'redemptions' => 5]);
+
+    expect($coupon->requiresCustomerForRedemption())->toBeFalse()
+        ->and(fn() => validateCouponFor($coupon, null))->not->toThrow(ApplicationException::class);
 });
 
 it('checks if customer can redeem', function(): void {

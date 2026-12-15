@@ -140,7 +140,8 @@ class CouponHistory extends Model
 
     /**
      * Refuse to take payment for an order whose coupon can no longer be redeemed,
-     * because other paid orders reached the coupon's global or per-customer limit.
+     * because other paid orders reached the coupon's global or per-customer limit,
+     * or because the coupon is limited per customer and the order is a guest order.
      *
      * @throws ApplicationException
      */
@@ -158,6 +159,11 @@ class CouponHistory extends Model
 
         DB::transaction(function() use ($couponHistory, $reservationExpired): void {
             $coupon = Coupon::query()->whereKey($couponHistory->coupon_id)->lockForUpdate()->first();
+
+            throw_if(
+                $coupon instanceof Coupon && !$couponHistory->customer_id && $coupon->requiresCustomerForRedemption(),
+                new ApplicationException(lang('igniter.coupons::default.alert_coupon_customer_limit_login_required')),
+            );
 
             throw_if(
                 $coupon instanceof Coupon
@@ -356,6 +362,12 @@ class CouponHistory extends Model
             if ($order->customer instanceof Customer) {
                 static::claimForCustomer($order->customer);
             }
+
+            // A guest order cannot be counted against a per-customer limit
+            throw_if(
+                !$model->customer_id && $lockedCoupon->requiresCustomerForRedemption(),
+                new ApplicationException(lang('igniter.coupons::default.alert_coupon_customer_limit_login_required')),
+            );
 
             throw_if(
                 static::hasReachedRedemptionLimit($lockedCoupon, $model->customer_id, $model->order_id, countReserved: true),

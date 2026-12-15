@@ -269,6 +269,15 @@ class Coupon extends Model
         return $this->redemptions && $this->redemptions <= $this->countRedemptions();
     }
 
+    /**
+     * A coupon limited per customer can only be redeemed by a signed-in customer,
+     * as guest orders cannot be counted against a customer's limit.
+     */
+    public function requiresCustomerForRedemption(): bool
+    {
+        return (int)$this->customer_redemptions > 0;
+    }
+
     public function customerHasMaxRedemption(Customer $customer): bool
     {
         return $this->customer_redemptions && $this->customer_redemptions <= $this->countCustomerRedemptions($customer->getKey());
@@ -391,6 +400,10 @@ class Coupon extends Model
 
         if (($this->customers?->isNotEmpty() || $this->customer_groups?->isNotEmpty()) && !$user) {
             throw new ApplicationException(lang('igniter.coupons::default.alert_coupon_login_required'));
+        }
+
+        if (!$user instanceof Customer && $this->requiresCustomerForRedemption()) {
+            throw new ApplicationException(lang('igniter.coupons::default.alert_coupon_customer_limit_login_required'));
         }
 
         if ($user instanceof Customer && $this->customerHasMaxRedemption($user)) {

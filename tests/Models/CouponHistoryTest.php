@@ -536,6 +536,38 @@ it('refuses payment when the per-customer redemption limit is reached by other p
     expect(fn() => CouponHistory::ensureOrderCanRedeem($history->order))->toThrow(ApplicationException::class);
 });
 
+it('refuses payment for a guest order with a coupon limited per customer', function(): void {
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 1]);
+    $history = createPendingCouponHistory($coupon);
+
+    expect(fn() => CouponHistory::ensureOrderCanRedeem($history->order))
+        ->toThrow(ApplicationException::class, lang('igniter.coupons::default.alert_coupon_customer_limit_login_required'));
+});
+
+it('allows payment for a customer order within a per-customer coupon limit', function(): void {
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 1]);
+    $history = createPendingCouponHistory($coupon, Customer::factory()->create());
+
+    expect(fn() => CouponHistory::ensureOrderCanRedeem($history->order))->not->toThrow(ApplicationException::class);
+});
+
+it('allows payment for a guest order with a coupon without a per-customer limit', function(): void {
+    $coupon = Coupon::factory()->create(['redemptions' => 2]);
+    $history = createPendingCouponHistory($coupon);
+
+    expect(fn() => CouponHistory::ensureOrderCanRedeem($history->order))->not->toThrow(ApplicationException::class);
+});
+
+it('refuses to record a coupon limited per customer on a guest order', function(): void {
+    $coupon = Coupon::factory()->create(['customer_redemptions' => 1]);
+    $order = Order::factory()->create(['customer_id' => null]);
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    expect(fn(): ?CouponHistory => CouponHistory::createHistory($couponTotal, $order, $coupon->code))
+        ->toThrow(ApplicationException::class, lang('igniter.coupons::default.alert_coupon_customer_limit_login_required'))
+        ->and(CouponHistory::where('order_id', $order->getKey())->exists())->toBeFalse();
+});
+
 it('allows payment for an order within the coupon redemption limit', function(): void {
     $coupon = Coupon::factory()->create(['redemptions' => 1]);
     $history = createPendingCouponHistory($coupon);
