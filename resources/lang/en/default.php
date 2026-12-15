@@ -28,6 +28,7 @@ return [
     'text_cart_restriction_delivery_fee' => 'Delivery Fee',
 
     'alert_coupon_login_required' => 'Please login or register to use this coupon',
+    'alert_coupon_customer_limit_login_required' => 'This coupon can only be used a limited number of times per customer. Please login or register to use it.',
 
     'column_code' => 'Code',
     'column_discount' => 'Discount',

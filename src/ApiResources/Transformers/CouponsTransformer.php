@@ -8,6 +8,7 @@ use Igniter\Api\ApiResources\Transformers\CategoryTransformer;
 use Igniter\Api\ApiResources\Transformers\MenuTransformer;
 use Igniter\Api\Traits\MergesIdAttribute;
 use Igniter\Coupons\Models\Coupon;
+use Igniter\User\Models\User;
 use League\Fractal\Resource\Collection;
 use League\Fractal\TransformerAbstract;
 
@@ -44,10 +45,17 @@ class CouponsTransformer extends TransformerAbstract
         );
     }
 
+    /**
+     * Redemption history names customers and orders, so only staff who manage
+     * coupons see it. Coupons are listed on public actions.
+     */
     public function includeHistory(Coupon $coupon): Collection
     {
+        $user = request()->user();
+        $canViewHistory = $user instanceof User && $user->hasAnyPermission('Admin.Coupons');
+
         return $this->collection(
-            $coupon->history,
+            $canViewHistory ? $coupon->history : [],
             new CouponHistoryTransformer,
             'history',
         );

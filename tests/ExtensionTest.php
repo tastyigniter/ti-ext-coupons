@@ -15,9 +15,11 @@ use Igniter\Coupons\Models\CouponHistory;
 use Igniter\Coupons\Models\Observers\CouponObserver;
 use Igniter\Coupons\Models\Observers\OrderObserver;
 use Igniter\Coupons\Models\Scopes\CouponScope;
+use Igniter\Flame\Exception\ApplicationException;
 use Igniter\Local\Facades\Location;
 use Igniter\Local\Models\Location as LocationModel;
 use Igniter\User\Models\Customer;
+use Illuminate\Auth\Events\Login;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Queue;
 use stdClass;
@@ -194,18 +196,107 @@ it('logs coupon history using the cart coupon condition code', function(): void 
     expect($order->coupon_history()->first()->coupon_id)->toBe($coupon->getKey());
 });
 
-it('updates coupon history after customer created', function(): void {
+it('releases the coupon reservation when the order is saved again without a coupon', function(): void {
+    $coupon = CouponModel::factory()->create(['code' => 'test-coupon', 'redemptions' => 1]);
     $order = Order::factory()->create();
+    $order->totals()->create([
+        'code' => 'coupon',
+        'title' => 'Coupon [test-coupon]',
+        'value' => -10,
+    ]);
+
+    event('igniter.checkout.afterSaveOrder', [$order]);
+    expect($order->coupon_history()->count())->toBe(1);
+
+    $order->totals()->where('code', 'coupon')->delete();
+    $order->unsetRelation('totals');
+    event('igniter.checkout.afterSaveOrder', [$order]);
+
+    $otherOrder = Order::factory()->create();
+    $otherOrder->totals()->create([
+        'code' => 'coupon',
+        'title' => 'Coupon [test-coupon]',
+        'value' => -10,
+    ]);
+    event('igniter.checkout.afterSaveOrder', [$otherOrder]);
+
+    expect($order->coupon_history()->count())->toBe(0)
+        ->and($otherOrder->coupon_history()->where('coupon_id', $coupon->getKey())->count())->toBe(1);
+});
+
+it('refuses payment before the gateway when the coupon limit was reached by other paid orders', function(): void {
+    $coupon = CouponModel::factory()->create(['code' => 'test-coupon', 'redemptions' => 1]);
+    CouponHistory::create([
+        'coupon_id' => $coupon->getKey(),
+        'order_id' => Order::factory()->create()->getKey(),
+        'code' => $coupon->code,
+        'status' => 1,
+    ]);
+    $order = Order::factory()->create();
+    CouponHistory::create([
+        'coupon_id' => $coupon->getKey(),
+        'order_id' => $order->getKey(),
+        'code' => $coupon->code,
+        'status' => 0,
+    ]);
+
+    expect(fn() => event('igniter.checkout.beforePayment', [$order, []]))
+        ->toThrow(ApplicationException::class, lang('igniter.cart::default.alert_coupon_maximum_reached'));
+});
+
+it('does not assign guest coupon history to a new customer by email alone', function(): void {
+    $order = Order::factory()->create(['customer_id' => null]);
     $history = CouponHistory::create([
         'order_id' => $order->getKey(),
         'customer_id' => 0,
     ]);
 
-    $customer = Customer::factory()->create([
-        'email' => $order->email,
-    ]);
+    Customer::factory()->create(['email' => $order->email]);
+
+    expect($history->fresh()->customer_id)->toBe(0);
+});
+
+it('assigns guest coupon history to the customer once they own the order', function(): void {
+    $customer = Customer::factory()->create();
+    $order = Order::factory()->create(['customer_id' => null, 'email' => $customer->email]);
+    $otherOrder = Order::factory()->create(['customer_id' => null, 'email' => $customer->email]);
+    $history = CouponHistory::create(['order_id' => $order->getKey(), 'customer_id' => 0]);
+    $otherHistory = CouponHistory::create(['order_id' => $otherOrder->getKey(), 'customer_id' => null]);
+
+    // The guest order is claimed only after the customer proves ownership of the email.
+    Order::query()->whereKey($order->getKey())->update(['customer_id' => $customer->getKey()]);
+    event('igniter.user.customerPasswordReset', [$customer, false]);
+
+    expect($history->fresh()->customer_id)->toBe($customer->getKey())
+        ->and($otherHistory->fresh()->customer_id)->toBeNull();
+});
+
+it('assigns claimed guest coupon history when the customer logs in', function(): void {
+    $customer = Customer::factory()->create();
+    $order = Order::factory()->create(['customer_id' => $customer->getKey()]);
+    $history = CouponHistory::create(['order_id' => $order->getKey(), 'customer_id' => 0]);
+
+    event(new Login('igniter-customer', $customer, false));
 
     expect($history->fresh()->customer_id)->toBe($customer->getKey());
+});
+
+it('counts claimed guest coupon history towards the per-customer limit', function(): void {
+    $customer = Customer::factory()->create();
+    $coupon = CouponModel::factory()->create(['code' => 'test-coupon', 'customer_redemptions' => 1]);
+    $guestOrder = Order::factory()->create(['customer_id' => $customer->getKey()]);
+    CouponHistory::create([
+        'coupon_id' => $coupon->getKey(),
+        'order_id' => $guestOrder->getKey(),
+        'customer_id' => 0,
+        'code' => $coupon->code,
+        'status' => 1,
+    ]);
+    $order = Order::factory()->create(['customer_id' => $customer->getKey()]);
+    $couponTotal = (object)['code' => 'coupon', 'title' => 'Coupon', 'value' => -10.0];
+
+    expect(fn(): ?CouponHistory => CouponHistory::createHistory($couponTotal, $order, $coupon->code))
+        ->toThrow(ApplicationException::class);
 });
 
 it('registers api resources correctly', function(): void {

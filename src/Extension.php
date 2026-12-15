@@ -18,6 +18,7 @@ use Igniter\Local\Facades\Location;
 use Igniter\System\Classes\BaseExtension;
 use Igniter\User\Facades\Auth;
 use Igniter\User\Models\Customer;
+use Illuminate\Auth\Events\Login;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Facades\Event;
 use Override;
@@ -32,6 +33,14 @@ class Extension extends BaseExtension
     protected array $scopes = [
         Coupon::class => CouponScope::class,
     ];
+
+    #[Override]
+    public function register(): void
+    {
+        parent::register();
+
+        $this->mergeConfigFrom(__DIR__.'/../config/coupons.php', 'igniter-coupons');
+    }
 
     #[Override]
     public function boot(): void
@@ -71,22 +80,35 @@ class Extension extends BaseExtension
             if ($couponTotal = $order->getOrderTotals()->firstWhere('code', 'coupon')) {
                 $couponCode = Cart::getCondition('coupon')?->getMetaData('code');
                 $order->logCouponHistory($couponTotal, is_string($couponCode) ? $couponCode : null);
+            } else {
+                // The coupon was removed before the order was saved again, release its reservation.
+                CouponHistory::releaseForOrder($order);
             }
+        });
+
+        // Refuse payment, before the gateway is called, for an order whose coupon
+        // reached its redemption limit through other paid orders.
+        Event::listen('igniter.checkout.beforePayment', function($order): void {
+            CouponHistory::ensureOrderCanRedeem($order);
         });
 
         Event::listen('admin.order.paymentProcessed', function($order): void {
             $order->redeemCoupon();
         });
 
-        Customer::created(function($customer): void {
-            Order::where('email', $customer->email)
-                ->chunk(100, function($orders) use ($customer): void {
-                    /** @var Order[] $orders */
-                    foreach ($orders as $order) {
-                        CouponHistory::where('order_id', $order->order_id)
-                            ->update(['customer_id' => $customer->customer_id]);
-                    }
-                });
+        // Guest coupon history follows its order to the customer only once the customer
+        // owns the order, after proving ownership of the email (see Customer::saveCustomerGuestOrder()),
+        // never by email match alone when an (unverified) account is created.
+        Event::listen('igniter.user.customerPasswordReset', function($customer): void {
+            if ($customer instanceof Customer) {
+                CouponHistory::claimForCustomer($customer);
+            }
+        });
+
+        Event::listen(Login::class, function(Login $event): void {
+            if ($event->user instanceof Customer) {
+                CouponHistory::claimForCustomer($event->user);
+            }
         });
 
         Relation::morphMap([

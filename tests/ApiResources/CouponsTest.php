@@ -6,8 +6,10 @@ namespace Igniter\Cart\Tests\ApiResources;
 
 use Igniter\Cart\Models\Category;
 use Igniter\Cart\Models\Menu;
+use Igniter\Coupons\ApiResources\Transformers\CouponsTransformer;
 use Igniter\Coupons\Models\Coupon;
 use Igniter\Coupons\Models\CouponHistory;
+use Igniter\User\Models\Customer;
 use Igniter\User\Models\User;
 use Igniter\User\Models\UserRole;
 use Illuminate\Testing\Fluent\AssertableJson;
@@ -41,7 +43,7 @@ it('returns all coupons with menus, categories and history', function(): void {
         'min_total' => 0,
     ]));
 
-    Sanctum::actingAs(User::factory()->create(), ['coupons:*']);
+    Sanctum::actingAs(couponsAdmin(), ['coupons:*']);
 
     $this
         ->get(route('igniter.api.coupons.index', ['include' => [
@@ -52,6 +54,35 @@ it('returns all coupons with menus, categories and history', function(): void {
         ->assertJsonPath('data.0.relationships.menus.data.0.id', (string)$coupon->menus->first()->getKey())
         ->assertJsonPath('data.0.relationships.categories.data.0.id', (string)$coupon->categories->first()->getKey())
         ->assertJsonPath('data.0.relationships.history.data.0.id', (string)$coupon->history->first()->getKey());
+});
+
+it('hides coupon redemption history from customers and staff without the coupons permission', function(): void {
+    $coupon = Coupon::first();
+    $customer = Customer::factory()->create(['first_name' => 'Redeeming', 'last_name' => 'Customer']);
+    $coupon->history()->save(CouponHistory::create([
+        'order_id' => 1,
+        'coupon_id' => $coupon->getKey(),
+        'customer_id' => $customer->getKey(),
+        'code' => $coupon->code,
+        'amount' => 10,
+        'min_total' => 0,
+    ]));
+    $url = route('igniter.api.coupons.index', ['include' => 'history']);
+
+    // Guests and customers reach the public coupons actions without a staff user
+    foreach ([null, $customer] as $requestUser) {
+        request()->setUserResolver(fn() => $requestUser);
+        expect((new CouponsTransformer)->includeHistory($coupon->fresh())->getData())->toBeEmpty();
+    }
+
+    request()->setUserResolver(fn(): User => couponsAdmin());
+    expect((new CouponsTransformer)->includeHistory($coupon->fresh())->getData())->toHaveCount(1);
+
+    Sanctum::actingAs(User::factory()->create(), ['coupons:*']);
+
+    $staffResponse = $this->getJson($url)->assertOk();
+    expect($staffResponse->json('data.0.relationships.history.data'))->toBe([])
+        ->and($staffResponse->getContent())->not->toContain('Redeeming');
 });
 
 it('shows a coupon', function(): void {
