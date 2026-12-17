@@ -17,6 +17,7 @@ use Igniter\Local\Models\Location;
 use Igniter\System\Models\Concerns\Switchable;
 use Igniter\User\Models\Customer;
 use Igniter\User\Models\CustomerGroup;
+use Illuminate\Database\Eloquent\Attributes\Table;
 
 /**
  * Coupons Model Class
@@ -52,6 +53,7 @@ use Igniter\User\Models\CustomerGroup;
  * @mixin Model
  * @mixin Builder
  */
+#[Table(name: 'igniter_coupons', key: 'coupon_id')]
 class Coupon extends Model
 {
     use HasFactory;
@@ -60,36 +62,9 @@ class Coupon extends Model
 
     public const string LOCATIONABLE_RELATION = 'locations';
 
-    /**
-     * @var string The database table name
-     */
-    protected $table = 'igniter_coupons';
-
-    /**
-     * @var string The database table primary key
-     */
-    protected $primaryKey = 'coupon_id';
-
     protected $timeFormat = 'H:i';
 
     public $timestamps = true;
-
-    protected $casts = [
-        'discount' => 'float',
-        'min_total' => 'float',
-        'redemptions' => 'integer',
-        'customer_redemptions' => 'integer',
-        'status' => 'boolean',
-        'period_start_date' => 'date',
-        'period_end_date' => 'date',
-        'fixed_date' => 'date',
-        'fixed_from_time' => 'time',
-        'fixed_to_time' => 'time',
-        'recurring_from_time' => 'time',
-        'recurring_to_time' => 'time',
-        'order_restriction' => 'array',
-        'auto_apply' => 'boolean',
-    ];
 
     public $relation = [
         'belongsToMany' => [
@@ -416,5 +391,25 @@ class Coupon extends Model
         throw_unless($this->customerGroupCanRedeem($user?->group),
             new ApplicationException(lang('igniter.coupons::default.alert_customer_group_cannot_redeem')));
 
+    }
+
+    protected function casts(): array
+    {
+        return [
+            'discount' => 'float',
+            'min_total' => 'float',
+            'redemptions' => 'integer',
+            'customer_redemptions' => 'integer',
+            'status' => 'boolean',
+            'period_start_date' => 'date',
+            'period_end_date' => 'date',
+            'fixed_date' => 'date',
+            'fixed_from_time' => 'time',
+            'fixed_to_time' => 'time',
+            'recurring_from_time' => 'time',
+            'recurring_to_time' => 'time',
+            'order_restriction' => 'array',
+            'auto_apply' => 'boolean',
+        ];
     }
 }

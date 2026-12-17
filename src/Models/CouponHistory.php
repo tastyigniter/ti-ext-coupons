@@ -11,6 +11,9 @@ use Igniter\Flame\Exception\ApplicationException;
 use Igniter\System\Models\Concerns\Switchable;
 use Igniter\User\Models\Concerns\HasCustomer;
 use Igniter\User\Models\Customer;
+use Illuminate\Database\Eloquent\Attributes\Appends;
+use Illuminate\Database\Eloquent\Attributes\Table;
+use Illuminate\Database\Eloquent\Attributes\Unguarded;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
@@ -34,37 +37,16 @@ use Illuminate\Support\Facades\Log;
  * @property  Customer|null $customer
  * @mixin Model
  */
+#[Appends(['customer_name', 'order_total', 'date_used'])]
+#[Unguarded]
+#[Table(name: 'igniter_coupons_history', key: 'coupon_history_id')]
 class CouponHistory extends Model
 {
     use HasCustomer;
     use HasFactory;
     use Switchable;
 
-    /**
-     * @var string The database table name
-     */
-    protected $table = 'igniter_coupons_history';
-
-    /**
-     * @var string The database table primary key
-     */
-    protected $primaryKey = 'coupon_history_id';
-
     public $timestamps = true;
-
-    protected $guarded = [];
-
-    protected $appends = ['customer_name', 'order_total', 'date_used'];
-
-    protected $casts = [
-        'coupon_history_id' => 'integer',
-        'coupon_id' => 'integer',
-        'order_id' => 'integer',
-        'customer_id' => 'integer',
-        'min_total' => 'float',
-        'amount' => 'float',
-        'status' => 'boolean',
-    ];
 
     public $relation = [
         'belongsTo' => [
@@ -381,5 +363,18 @@ class CouponHistory extends Model
         }, 3);
 
         return $model;
+    }
+
+    protected function casts(): array
+    {
+        return [
+            'coupon_history_id' => 'integer',
+            'coupon_id' => 'integer',
+            'order_id' => 'integer',
+            'customer_id' => 'integer',
+            'min_total' => 'float',
+            'amount' => 'float',
+            'status' => 'boolean',
+        ];
     }
 }
