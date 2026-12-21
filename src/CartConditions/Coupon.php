@@ -24,11 +24,11 @@ class Coupon extends CartCondition
 
     public ?int $priority = 200;
 
-    protected static ?CouponModel $couponModel = null;
+    /** Request attribute holding the coupon model looked up during this request. */
+    protected const string COUPON_ATTRIBUTE = 'igniter.coupons.coupon_condition.coupon';
 
-    protected static $applicableItems;
-
-    protected static $hasErrors = false;
+    /** Request attribute holding the menu items this request's coupon applies to. */
+    protected const string ITEMS_ATTRIBUTE = 'igniter.coupons.coupon_condition.applicable_items';
 
     #[Override]
     public function getLabel(): string
@@ -48,11 +48,13 @@ class Coupon extends CartCondition
             return null;
         }
 
-        if (is_null(self::$couponModel) || strtolower(self::$couponModel->code) !== strtolower((string)$couponCode)) {
-            self::$couponModel = CouponModel::getByCode($couponCode);
+        $couponModel = self::currentCouponModel();
+        if (is_null($couponModel) || strtolower((string)$couponModel->code) !== strtolower((string)$couponCode)) {
+            $couponModel = CouponModel::getByCode($couponCode);
+            request()->attributes->set(self::COUPON_ATTRIBUTE, $couponModel);
         }
 
-        return self::$couponModel;
+        return $couponModel;
     }
 
     public function getApplicableItems($couponModel)
@@ -64,15 +66,15 @@ class Coupon extends CartCondition
                     ->merge(Menu::whereHasCategory($category)->pluck('menu_id'));
             });
 
-        self::$applicableItems = $applicableItems;
+        request()->attributes->set(self::ITEMS_ATTRIBUTE, $applicableItems);
 
-        return self::$applicableItems;
+        return $applicableItems;
     }
 
     #[Override]
     public function onLoad(): void
     {
-        if (!strlen((string)$this->getMetaData('code', '')) || self::$hasErrors) {
+        if (!strlen((string)$this->getMetaData('code', ''))) {
             return;
         }
 
@@ -100,7 +102,7 @@ class Coupon extends CartCondition
     public function beforeApply(): bool
     {
         $couponModel = $this->getModel();
-        if (!$couponModel instanceof CouponModel || $couponModel->appliesOnMenuItems() || self::$hasErrors) {
+        if (!$couponModel instanceof CouponModel || $couponModel->appliesOnMenuItems()) {
             return false;
         }
 
@@ -143,10 +145,11 @@ class Coupon extends CartCondition
 
     protected function calculateApportionment($value)
     {
-        $applicableItems = self::$applicableItems;
+        $applicableItems = request()->attributes->get(self::ITEMS_ATTRIBUTE);
         if ($applicableItems && count($applicableItems)) {
-            $applicableItemsTotal = Cart::content()->sum(function(CartItem $cartItem) use ($applicableItems): float|int {
-                if (!$applicableItems->contains($cartItem->id) || !self::$couponModel->canRedeemOnMenuItemQuantity($cartItem->qty)) {
+            $couponModel = $this->getModel();
+            $applicableItemsTotal = Cart::content()->sum(function(CartItem $cartItem) use ($applicableItems, $couponModel): float|int {
+                if (!$applicableItems->contains($cartItem->id) || !$couponModel->canRedeemOnMenuItemQuantity($cartItem->qty)) {
                     return 0;
                 }
 
@@ -175,7 +178,7 @@ class Coupon extends CartCondition
 
     public static function isApplicableTo($cartItem): bool
     {
-        if (!(($couponModel = self::$couponModel) instanceof CouponModel) || self::$hasErrors) {
+        if (!($couponModel = self::currentCouponModel()) instanceof CouponModel) {
             return false;
         }
 
@@ -183,17 +186,26 @@ class Coupon extends CartCondition
             return false;
         }
 
-        if (!$applicableItems = self::$applicableItems) {
+        if (!$applicableItems = request()->attributes->get(self::ITEMS_ATTRIBUTE)) {
             return false;
         }
 
-        return $applicableItems->contains($cartItem->id) && self::$couponModel->canRedeemOnMenuItemQuantity($cartItem->qty);
+        return $applicableItems->contains($cartItem->id) && $couponModel->canRedeemOnMenuItemQuantity($cartItem->qty);
+    }
+
+    /**
+     * The coupon model looked up during this request. Kept on the request, as are its applicable
+     * items: the cart asks the condition class, which lives as long as the process, and in
+     * long-running workers such as Octane that process serves many customers while coupons change.
+     */
+    protected static function currentCouponModel(): ?CouponModel
+    {
+        return request()->attributes->get(self::COUPON_ATTRIBUTE);
     }
 
     public static function clearInternalCache(): void
     {
-        self::$couponModel = null;
-        self::$applicableItems = null;
-        self::$hasErrors = false;
+        request()->attributes->remove(self::COUPON_ATTRIBUTE);
+        request()->attributes->remove(self::ITEMS_ATTRIBUTE);
     }
 }
