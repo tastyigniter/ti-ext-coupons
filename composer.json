@@ -15,9 +15,9 @@
         "discounts"
     ],
     "require": {
-        "tastyigniter/core": "^v4.4",
-        "tastyigniter/ti-ext-api": "^v4.0",
-        "tastyigniter/ti-ext-cart": "^v4.0"
+        "tastyigniter/core": "5.x-dev as 5.0",
+        "tastyigniter/ti-ext-api": "5.x-dev as 5.0",
+        "tastyigniter/ti-ext-cart": "5.x-dev as 5.0"
     },
     "require-dev": {
         "larastan/larastan": "^3.0",
