@@ -16,6 +16,7 @@ use Igniter\Local\Models\Location as LocationModel;
 use Igniter\User\Facades\Auth;
 use Igniter\User\Models\Customer;
 use Igniter\User\Models\CustomerGroup;
+use Illuminate\Http\Request;
 
 beforeEach(function(): void {
     $this->coupon = CouponModel::factory()->create([
@@ -418,4 +419,29 @@ it('returns false if coupon does not apply on menu items', function(): void {
     $this->couponCondition->getApplicableItems($this->coupon);
 
     expect($this->couponCondition->isApplicableTo($cartItem))->toBeFalse();
+});
+
+it('sees changes made to the coupon since an earlier request', function(): void {
+    expect($this->couponCondition->getModel()->discount)->toEqual(10);
+
+    // An admin edits the coupon; a later request in the same long-running worker, such as Octane
+    CouponModel::query()->whereKey($this->coupon->getKey())->update(['discount' => 5]);
+    app()->instance('request', Request::create('/checkout'));
+
+    expect($this->couponCondition->getModel()->discount)->toEqual(5);
+});
+
+it("does not apply an earlier request's coupon to a later customer's cart items", function(): void {
+    $this->coupon->apply_coupon_on = 'menu_items';
+    $this->coupon->save();
+    $this->coupon->menus()->save($menu = Menu::factory()->create());
+    $cartItem = (object)['id' => $menu->getKey(), 'qty' => 1];
+
+    $this->couponCondition->getApplicableItems($this->couponCondition->getModel());
+    expect(Coupon::isApplicableTo($cartItem))->toBeTrue();
+
+    // A later request in the same long-running worker, from a customer without a coupon
+    app()->instance('request', Request::create('/checkout'));
+
+    expect(Coupon::isApplicableTo($cartItem))->toBeFalse();
 });
